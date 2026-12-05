@@ -3,7 +3,7 @@ services:
     name: briefready
     runtime: python
     buildCommand: cd frontend && npm install && npm run build && cd .. && pip install -r backend/requirements.txt
-    startCommand: gunicorn backend.app:create_app()
+    startCommand: gunicorn --factory backend.app:create_app --bind 0.0.0.0:$PORT
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.9

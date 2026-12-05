@@ -39,7 +39,7 @@ python -m pytest -q
 2. Create a Render Web Service from the repository.
 3. Render uses `render.yaml` automatically, or set:
    - Build command: `cd frontend && npm install && npm run build && cd .. && pip install -r backend/requirements.txt`
-   - Start command: `gunicorn backend.app:create_app()`
+   - Start command: `gunicorn --factory backend.app:create_app --bind 0.0.0.0:$PORT`
 4. Optional: add `GEMINI_API_KEY` for enhanced extraction.
 
 The app remains fully functional without the API key using deterministic fallback rules.
