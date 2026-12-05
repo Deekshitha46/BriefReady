@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Inline highlight styles for the source text */
+.bg-confirm\/30 {
+  background-color: rgb(22 163 74 / 0.3);
+}
+.text-confirm {
+  color: rgb(22 163 74);
+}
+.bg-unclear\/30 {
+  background-color: rgb(217 119 6 / 0.3);
+}
+.text-unclear {
+  color: rgb(217 119 6);
+}
+
+/* Reset default mark styling */
+mark {
+  border-radius: 2px;
+  padding: 1px 2px;
+}
+
+/* Keyboard navigation focus indicators */
+*:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
