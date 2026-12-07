@@ -13,8 +13,9 @@ Uses Gemini for structured extraction + deterministic quote verifier
 """
 import os
 import json
+import logging
 import re
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 
 import google.generativeai as genai
 from dotenv import load_dotenv
@@ -23,6 +24,7 @@ from flask import Blueprint, request, jsonify
 load_dotenv()
 
 bp = Blueprint("extract", __name__)
+logger = logging.getLogger(__name__)
 
 # ── Gemini adapter ──────────────────────────────────────────────────
 _GEMINI_MODEL = "gemini-2.5-flash-lite"  # cheapest fast model that supports strict JSON
@@ -71,34 +73,71 @@ Guidelines:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        # If the model really misbehaves, fall back to empty structure
-        parsed = {"confirmed": [], "unclear": [], "missing_decision": [], "questions": []}
+        raise ValueError("Gemini returned invalid JSON") from None
+    if not isinstance(parsed, dict):
+        raise ValueError("Gemini returned an invalid response shape")
+    for field in ("confirmed", "unclear", "missing_decision", "questions"):
+        if not isinstance(parsed.get(field), list):
+            raise ValueError(f"Gemini returned an invalid {field} field")
+    for field in ("confirmed", "unclear", "missing_decision", "questions"):
+        if any(not isinstance(item, dict) for item in parsed[field]):
+            raise ValueError(f"Gemini returned an invalid item in {field}")
+    if any(not isinstance(item.get("question"), str) for item in parsed["questions"]):
+        raise ValueError("Gemini returned an invalid question")
     return parsed
 
 # ── Deterministic quote verifier ──────────────────────────────────
-def _word_for_word_verify(items: List[Dict], source: str) -> List[Dict]:
+def _word_for_word_verify(items: Any, source: str) -> Tuple[List[Dict], List[Dict]]:
     """Downgrade any paraphrased claim to Unclear.
     Keeps only exact substring matches in confirmed; moves everything else to unclear."""
     verified = []
+    downgraded = []
+    if not isinstance(items, list):
+        return verified, downgraded
+
     for item in items:
-        quote = item.get("quote", "")
-        if quote and quote in source:  # exact substring
-            verified.append(item)
-        else:
-            # move to unclear with reason
+        if not isinstance(item, dict):
+            continue
+        quote = item.get("quote")
+        if not isinstance(quote, str) or not quote.strip():
+            continue
+        if quote in source:
             verified.append({
-                "quote": quote,
-                "reason": "Downgraded — paraphrased; exact phrase not found in source."
+                **item,
+                "reason": "Exact wording from the original request.",
+                "source": "request",
             })
-    return verified
+        else:
+            downgraded.append({
+                "quote": "",
+                "candidate": quote,
+                "reason": "This model suggestion is not an exact quote from the request.",
+            })
+    return verified, downgraded
 
 # ── Offline rule engine ───────────────────────────────────────────
-_VAGUE_WORDS = {"modern", "simple", "quick", "fast", "easy", "ASAP", "soon", "short", "basic"}
-_DATE_WORD_RE = re.compile(r"\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]?\s+\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]?\s+\d{1,2},\s*\d{2,4})\b", re.I)
+_VAGUE_WORDS = {
+    "modern", "simple", "quick", "quickly", "fast", "easy", "ASAP", "soon", "short",
+    "basic", "maybe", "might", "possibly", "perhaps", "probably", "around", "roughly",
+}
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)"
+)
+_DATE_WORD_RE = re.compile(
+    r"\b(?:"
+    r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|"
+    rf"\d{{1,2}}\s+{_MONTH}\s+\d{{2,4}}|"
+    rf"{_MONTH}\s+\d{{1,2}},?\s*\d{{0,4}}|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r")\b",
+    re.I,
+)
 
 def _detect_vague(source_lower: str) -> List[Dict]:
     found = []
-    for word in _VAGUE_WORDS:
+    for word in sorted(_VAGUE_WORDS):
         # word boundary match, case-insensitive
         pattern = r"\b" + re.escape(word) + r"\b"
         if re.search(pattern, source_lower):
@@ -111,6 +150,44 @@ def _extract_dates(source: str) -> List[Dict]:
         dates.append({"quote": m.group(0), "reason": "Date / deadline found"})
     return dates
 
+def _fallback_confirmed(source: str) -> List[Dict]:
+    """Only keep complete, exact sentences that contain no detected vague wording."""
+    confirmed = []
+    for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", source):
+        sentence = sentence.strip()
+        if not sentence or len(sentence) > 240:
+            continue
+        if _detect_vague(sentence.lower()):
+            continue
+        confirmed.append({
+            "quote": sentence,
+            "reason": "Exact source wording (offline fallback)",
+            "source": "request",
+        })
+    return confirmed
+
+def _dedupe_quotes(items: List[Dict]) -> List[Dict]:
+    unique = []
+    seen = set()
+    for item in items:
+        quote = item.get("quote") or item.get("candidate", "")
+        key = quote.casefold() if isinstance(quote, str) else ""
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return unique
+
+def _quote_spans(text: str, quote: str) -> List[Tuple[int, int]]:
+    spans = []
+    start = 0
+    while quote:
+        index = text.lower().find(quote.lower(), start)
+        if index == -1:
+            break
+        spans.append((index, index + len(quote)))
+        start = index + len(quote)
+    return spans
+
 def _missing_decisions(source_lower: str) -> List[Dict]:
     """Heuristic checklist — ask client if items are missing."""
     prompts = []
@@ -118,13 +195,13 @@ def _missing_decisions(source_lower: str) -> List[Dict]:
     if not re.search(r"\b(page|pages|screens)\b", source_lower):
         prompts.append({"category": "pages", "prompt": "How many pages / screens do you need?"})
     # Check features
-    if not re.search(r"\b(feature|function|integration|payment|login|dashboard)\b", source_lower):
+    if not re.search(r"\b(feature|function|integration|payment|checkout|cart|login|dashboard)\b", source_lower):
         prompts.append({"category": "features", "prompt": "Which features or integrations are required?"})
     # Check content owner
     if not re.search(r"\b(content|copy|text|writer|owner)\b", source_lower):
         prompts.append({"category": "content_owner", "prompt": "Who will provide the copy / content?"})
     # Check deadline
-    if not re.search(r"\b(deadline|by [A-Za-z]+|due|ASAP)\b", source_lower):
+    if not _DATE_WORD_RE.search(source_lower):
         prompts.append({"category": "deadline", "prompt": "What is your deadline?"})
     # Check definition of done
     if not re.search(r"\b(done|complete|finished|acceptance criteria|ready)\b", source_lower):
@@ -156,63 +233,83 @@ def extract():
     source = str(data["text"]).strip()
     source_lower = source.lower()
 
-    # 1️⃣ Try LLM extraction
+    llm_succeeded = False
     try:
         llm_output = _llm_extract(source)
-    except Exception:
+        llm_succeeded = True
+    except Exception as exc:
+        logger.warning("Gemini extraction failed; using offline rules: %s", exc)
         llm_output = {"confirmed": [], "unclear": [], "missing_decision": [], "questions": []}
 
     llm_confirmed = llm_output.get("confirmed", [])
     llm_unclear = llm_output.get("unclear", [])
 
-    # 3️⃣ Offline rule engine fallback (also supplements LLM output)
+    # Offline rules identify vague wording even when the model is available.
     fallback_vague = _detect_vague(source_lower)
-    vague_quotes = {item["quote"].lower() for item in fallback_vague}
-    combined_unclear = list(llm_unclear)
+    combined_unclear = [
+        item for item in llm_unclear
+        if isinstance(item, dict)
+        and isinstance(item.get("quote"), str)
+        and item["quote"] in source
+    ]
     for item in fallback_vague:
-        if item["quote"].lower() not in {u.get("quote", "").lower() for u in combined_unclear}:
+        if item["quote"].casefold() not in {
+            u.get("quote", "").casefold() for u in combined_unclear
+        }:
             combined_unclear.append(item)
 
-    # 2️⃣ Word-for-word verify confirmed quotes
-    confirmed_verified = _word_for_word_verify(llm_confirmed, source)
+    confirmed_verified, downgraded = _word_for_word_verify(llm_confirmed, source)
+    combined_unclear.extend(downgraded)
+    if not llm_succeeded:
+        confirmed_verified = _fallback_confirmed(source)
+
+    confirmed_verified = _dedupe_quotes(confirmed_verified)
+    combined_unclear = _dedupe_quotes(combined_unclear)
+    unclear_spans = [
+        span
+        for item in combined_unclear
+        for span in _quote_spans(source, item.get("quote", ""))
+    ]
+    retained_confirmed = []
+    for item in confirmed_verified:
+        spans = _quote_spans(source, item.get("quote", ""))
+        if any(
+            start < unclear_end and unclear_start < end
+            for start, end in spans
+            for unclear_start, unclear_end in unclear_spans
+        ):
+            combined_unclear.append({
+                "quote": item["quote"],
+                "reason": "Contains wording flagged as unclear; review before confirming.",
+            })
+        else:
+            retained_confirmed.append(item)
+    confirmed_verified = retained_confirmed
+    combined_unclear = _dedupe_quotes(combined_unclear)
+
     missing = _missing_decisions(source_lower)
 
     llm_questions = llm_output.get("questions", [])
     fallback_questions = _score_questions(combined_unclear, missing)
     questions = llm_questions if llm_questions else fallback_questions
 
-    # 4️⃣ Build highlight ranges from all quoted spans
-    # We'll compute character positions of every confirmed & unclear quote in source
-    def _find_quotes(text: str, quotes: List[str]) -> List[Any]:
-        positions = []
-        for q in quotes:
-            if not q:
-                continue
-            start = 0
-            while True:
-                idx = text.lower().find(q.lower(), start)
-                if idx == -1:
-                    break
-                positions.append((idx, idx + len(q)))
-                start = idx + len(q)
-        return positions
-
+    # Build highlights only from source quotes, with unclear spans taking priority.
     confirmed_quotes = [c.get("quote", "") for c in confirmed_verified if c.get("quote")]
     unclear_quotes = [u.get("quote", "") for u in combined_unclear if u.get("quote")]
-
-    if not confirmed_verified:
-        sentences = [s.strip() for s in re.split(r"[.!?]+", source) if s.strip()]
-        for sentence in sentences:
-            if len(sentence) <= 240:
-                confirmed_verified.append({
-                    "quote": sentence,
-                    "reason": "Exact source wording",
-                })
-        confirmed_quotes = [c.get("quote", "") for c in confirmed_verified if c.get("quote")]
+    green_spans = [
+        span for quote in confirmed_quotes for span in _quote_spans(source, quote)
+    ]
+    amber_spans = [
+        span for quote in unclear_quotes for span in _quote_spans(source, quote)
+    ]
+    green_spans = [
+        (start, end) for start, end in green_spans
+        if not any(start < amber_end and amber_start < end for amber_start, amber_end in amber_spans)
+    ]
 
     highlights = {
-        "green": [[start, end] for start, end in _find_quotes(source, confirmed_quotes)],
-        "amber": [[start, end] for start, end in _find_quotes(source, unclear_quotes)],
+        "green": [list(span) for span in sorted(set(green_spans))],
+        "amber": [list(span) for span in sorted(set(amber_spans))],
     }
 
     # 5️⃣ Return response
@@ -222,6 +319,6 @@ def extract():
         "missing_decision": missing,
         "questions": questions,
         "highlights": highlights,
-        "fallback_mode": not bool(os.environ.get("GEMINI_API_KEY", "")),
+        "fallback_mode": not llm_succeeded,
     }
     return jsonify(result)

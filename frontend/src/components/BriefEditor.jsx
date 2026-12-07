@@ -1,140 +1,154 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import Checklist from "./Checklist.jsx";
 
 const BriefEditor = ({ brief, version = 1, onBriefChange }) => {
-  // Local editable state for brief items
-  const [confirmed, setConfirmed] = useState(brief.confirmed || []);
-  const [unclear, setUnclear] = useState(brief.unclear || []);
-  const [missing, setMissing] = useState(brief.missing_decision || []);
+  const confirmed = brief.confirmed || [];
+  const unclear = brief.unclear || [];
+  const missing = brief.missing_decision || [];
+  const deliverables = brief.deliverables || [];
 
-  const categories = [
-    { key: "confirmed", label: "Confirmed", items: confirmed, color: "border-confirm", bg: "bg-confirm/10", editable: true },
-    { key: "unclear", label: "Unclear", items: unclear, color: "border-unclear", bg: "bg-unclear/10", editable: true },
-    { key: "missing", label: "Missing Decisions (To be confirmed)", items: missing, color: "border-gray-400", bg: "bg-gray-100 dark:bg-gray-800", editable: false },
-  ];
+  const update = (key, value) => {
+    onBriefChange({ ...brief, [key]: value });
+  };
 
-  const handleUpdate = (catKey, index, field, value) => {
-    const setters = { confirmed: setConfirmed, unclear: setUnclear, missing: setMissing };
-    setters[catKey]((prev) =>
-      prev.map((item, i) => (i === index ? { ...item, [field]: value } : item))
+  const updateUnclear = (index, field, value) => {
+    update(
+      "unclear",
+      unclear.map((item, itemIndex) => (
+        itemIndex === index ? { ...item, [field]: value } : item
+      ))
     );
   };
 
-  const handleDelete = (catKey, index) => {
-    const setters = { confirmed: setConfirmed, unclear: setUnclear, missing: setMissing };
-    setters[catKey]((prev) => prev.filter((_, i) => i !== index));
+  const removeConfirmed = (index) => {
+    const removed = confirmed[index];
+    onBriefChange({
+      ...brief,
+      confirmed: confirmed.filter((_, itemIndex) => itemIndex !== index),
+      deliverables: deliverables.filter((item) => item.quote !== removed.quote),
+    });
   };
 
-  // Effect to synchronize local state with the brief prop
-  useEffect(() => {
-    setConfirmed(brief.confirmed || []);
-    setUnclear(brief.unclear || []);
-    setMissing(brief.missing_decision || []);
-  }, [brief]);
-
-  // Effect to notify parent component about brief changes
-  useEffect(() => {
-    if (onBriefChange) {
-      onBriefChange({
-        ...brief,
-        confirmed,
-        unclear,
-        missing_decision: missing,
-      });
-    }
-  }, [confirmed, unclear, missing]);
+  const updateDeliverable = (index, field, value) => {
+    update(
+      "deliverables",
+      deliverables.map((item, itemIndex) => (
+        itemIndex === index ? { ...item, [field]: value } : item
+      ))
+    );
+  };
 
   return (
-    <div className="flex-1 flex flex-col min-w-0">
-      {/* Header */}
-      <div className="mb-4">
+    <section className="flex min-w-0 flex-col">
+      <header className="mb-4">
         <h2 className="text-xl font-bold text-gray-900 dark:text-white">
           Evidence-Locked Brief
-          <span className="text-sm font-normal text-gray-500 dark:text-gray-400 ml-2">
+          <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
             v{version}
           </span>
         </h2>
-        <p className="text-sm text-gray-500 dark:text-gray-400">
-          Each Confirmed line is anchored to a verbatim quote from the source text.
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          Confirmed wording stays tied to an exact quote from the request or an approved client reply.
         </p>
-      </div>
+      </header>
 
-      {/* Brief cards */}
-      <div className="flex-1 overflow-auto space-y-4">
-        {categories.map((cat) => (
-          <div key={cat.key} className={`border-l-4 ${cat.color} rounded-r-lg ${cat.bg} p-4`}>
-            <h4 className="font-medium mb-3 capitalize text-gray-900 dark:text-white">
-              {cat.label} ({cat.items.length})
-            </h4>
-            {cat.items.length === 0 ? (
-              <p className="text-sm text-gray-500 dark:text-gray-400">— none —</p>
-            ) : (
-              <ul className="space-y-2">
-                {cat.items.map((item, i) => (
-                  <li
-                    key={`${cat.key}-${i}`}
-                    className="flex flex-col gap-1 bg-white dark:bg-gray-900 p-3 rounded border"
+      <div className="space-y-4">
+        <section className="rounded-r-lg border-l-4 border-confirm bg-confirm/10 p-4">
+          <h3 className="mb-3 font-medium text-gray-900 dark:text-white">
+            Confirmed ({confirmed.length})
+          </h3>
+          {confirmed.length === 0 ? (
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              No requirements could be safely confirmed. Review the unclear wording and ask the client.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {confirmed.map((item, index) => (
+                <li
+                  key={`${item.source || "request"}-${index}-${item.quote}`}
+                  className="rounded border bg-white p-3 dark:border-gray-700 dark:bg-gray-900"
+                >
+                  <div className="flex items-start gap-2">
+                    <blockquote className="flex-1 text-sm font-mono text-gray-800 dark:text-gray-200">
+                      “{item.quote}”
+                    </blockquote>
+                    <button
+                      type="button"
+                      onClick={() => removeConfirmed(index)}
+                      aria-label={`Remove confirmed quote: ${item.quote}`}
+                      className="text-xs text-red-600 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    Evidence: {item.source === "client_reply" ? "approved client reply" : "original request"}
+                  </p>
+                  {item.reason && (
+                    <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{item.reason}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-r-lg border-l-4 border-unclear bg-unclear/10 p-4">
+          <h3 className="mb-3 font-medium text-gray-900 dark:text-white">
+            Unclear ({unclear.length})
+          </h3>
+          {unclear.length === 0 ? (
+            <p className="text-sm text-gray-600 dark:text-gray-300">No unclear wording detected.</p>
+          ) : (
+            <ul className="space-y-2">
+              {unclear.map((item, index) => (
+                <li
+                  key={`unclear-${index}`}
+                  className="rounded border bg-white p-3 dark:border-gray-700 dark:bg-gray-900"
+                >
+                  <p className="text-sm font-mono text-gray-800 dark:text-gray-200">
+                    {item.quote
+                      ? `“${item.quote}”`
+                      : item.candidate
+                        ? `Unverified model suggestion (not quoted from source): “${item.candidate}”`
+                        : "Added for review"}
+                  </p>
+                  <label className="mt-2 block text-xs text-gray-600 dark:text-gray-300">
+                    Review note
+                    <input
+                      type="text"
+                      value={item.reason || ""}
+                      onChange={(event) => updateUnclear(index, "reason", event.target.value)}
+                      className="mt-1 w-full rounded border border-gray-300 bg-white p-2 text-sm dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => update("unclear", unclear.filter((_, itemIndex) => itemIndex !== index))}
+                    className="mt-2 text-xs text-red-600 hover:underline"
                   >
-                    {cat.key === "missing" ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-gray-600 dark:text-gray-300 uppercase">
-                          {item.category}
-                        </span>
-                        <span className="flex-1 text-sm">{item.prompt}</span>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex items-start gap-2">
-                          <span className="text-xs font-mono text-gray-500">
-                            "{item.quote}"
-                          </span>
-                          {cat.editable && (
-                            <button
-                              onClick={() => handleDelete(cat.key, i)}
-                              className="text-xs text-red-500 hover:underline ml-auto"
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="text"
-                          value={item.quote}
-                          onChange={(e) => handleUpdate(cat.key, i, "quote", e.target.value)}
-                          className="w-full text-sm p-1 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-800"
-                          placeholder={cat.key === "confirmed" ? "Exact quote from source" : "Vague phrase"}
-                        />
-                        <input
-                          type="text"
-                          value={item.reason}
-                          onChange={(e) => handleUpdate(cat.key, i, "reason", e.target.value)}
-                          className="w-full text-sm p-1 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-800"
-                          placeholder="Reason / note"
-                        />
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {cat.editable && (
-              <button
-                onClick={() => {
-                  const setters = { confirmed: setConfirmed, unclear: setUnclear, missing: setMissing };
-                  setters[cat.key]((prev) => [...prev, { quote: "", reason: "" }]);
-                }}
-                className="mt-2 text-sm text-indigo-600 hover:underline"
-              >
-                + Add item
-              </button>
-            )}
-          </div>
-        ))}
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <button
+            type="button"
+            onClick={() => update("unclear", [...unclear, { quote: "", reason: "Added for human review." }])}
+            className="mt-2 text-sm text-indigo-700 hover:underline dark:text-indigo-300"
+          >
+            + Add an item for review
+          </button>
+        </section>
 
-        {/* TBC Deliverables Checklist */}
-        <Checklist missing={missing} />
+        <Checklist
+          deliverables={deliverables}
+          missing={missing}
+          onDeliverableChange={updateDeliverable}
+        />
       </div>
-    </div>
+    </section>
   );
 };
 

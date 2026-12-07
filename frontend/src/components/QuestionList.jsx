@@ -1,62 +1,68 @@
-import React from "react";
+import React, { useState } from "react";
 
-/**
- * QuestionList — prioritized client questions. Copy each question to clipboard.
- */
-const QuestionList = ({ questions = [], onCopy }) => {
-  const handleCopyOne = (q) => {
-    navigator.clipboard.writeText(q);
-    if (onCopy) onCopy(q);
-  };
+const QuestionList = ({ questions = [] }) => {
+  const [copyStatus, setCopyStatus] = useState("");
+  const sortedQuestions = [...questions].sort(
+    (a, b) => (a.priority || 99) - (b.priority || 99)
+  );
 
-  const handleCopyAll = () => {
-    const text = questions
-      .sort((a, b) => a.priority - b.priority)
-      .map((q, i) => `${i + 1}. ${q.question}`)
-      .join("\n");
-    navigator.clipboard.writeText(text);
+  const copyText = async (text) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable in this browser.");
+      }
+      await navigator.clipboard.writeText(text);
+      setCopyStatus("Copied to clipboard.");
+    } catch (error) {
+      setCopyStatus(error.message || "Could not copy the question.");
+    }
   };
 
   return (
-    <div className="flex-1 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h4 className="font-semibold text-gray-900 dark:text-white">
+    <section className="rounded-lg border border-gray-300 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="font-semibold text-gray-900 dark:text-white">
           Client Questions (prioritized)
-        </h4>
-        <button
-          onClick={handleCopyAll}
-          className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded hover:bg-gray-200 dark:hover:bg-gray-600"
-        >
-          Copy All
-        </button>
+        </h2>
+        {sortedQuestions.length > 0 && (
+          <button
+            type="button"
+            onClick={() => copyText(
+              sortedQuestions.map((item, index) => `${index + 1}. ${item.question}`).join("\n")
+            )}
+            className="rounded bg-gray-100 px-2 py-1 text-xs hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600"
+          >
+            Copy All
+          </button>
+        )}
       </div>
-      {questions.length === 0 ? (
-        <p className="text-sm text-gray-500">No questions generated yet.</p>
+      {sortedQuestions.length === 0 ? (
+        <p className="text-sm text-gray-600 dark:text-gray-300">No questions generated yet.</p>
       ) : (
-        <ul className="space-y-2">
-          {questions
-            .sort((a, b) => a.priority - b.priority)
-            .map((q, i) => (
-              <li
-                key={i}
-                className="flex items-start gap-2 text-sm p-2 rounded border border-gray-200 dark:border-gray-700"
+        <ol className="space-y-2">
+          {sortedQuestions.map((item, index) => (
+            <li
+              key={`${item.priority}-${index}-${item.question}`}
+              className="flex items-start gap-2 rounded border border-gray-200 p-2 text-sm dark:border-gray-700"
+            >
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700 dark:bg-indigo-900 dark:text-indigo-300">
+                {item.priority || index + 1}
+              </span>
+              <span className="flex-1 text-gray-800 dark:text-gray-200">{item.question}</span>
+              <button
+                type="button"
+                onClick={() => copyText(item.question)}
+                className="text-xs text-indigo-700 hover:underline dark:text-indigo-300"
+                aria-label={`Copy question: ${item.question}`}
               >
-                <span className="shrink-0 w-5 h-5 flex items-center justify-center rounded-full bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
-                  {q.priority ?? i + 1}
-                </span>
-                <span className="flex-1 text-gray-800 dark:text-gray-200">{q.question}</span>
-                <button
-                  onClick={() => handleCopyOne(q.question)}
-                  className="text-xs text-indigo-600 hover:underline"
-                  title="Copy question"
-                >
-                  Copy
-                </button>
-              </li>
-            ))}
-        </ul>
+                Copy
+              </button>
+            </li>
+          ))}
+        </ol>
       )}
-    </div>
+      {copyStatus && <p className="mt-2 text-sm text-gray-600 dark:text-gray-300" role="status">{copyStatus}</p>}
+    </section>
   );
 };
 
